@@ -246,6 +246,7 @@ struct zonos3_slot {
     bool active = false, done = false;
     int n_past = 0, step = 0, eos_frame = -1, countdown = -1;
     int prefill = 0; // audio-stream rows already present (silence prefill)
+    const std::vector<int32_t> * known_audio_prefix = nullptr; // ordinary frames; teacher-forced delayed boundary cells
     std::vector<int32_t> next_ids;
     std::vector<float> steer;         // [steer_sources * n_embd] hidden delta for the next decode step; empty = none
     // Optional, default off:
@@ -261,7 +262,8 @@ bool zonos3_batch_init(zonos3_batch_ctx & bc, const zonos3_model & model,
 void zonos3_batch_free(zonos3_batch_ctx & bc);
 // Starting a prefill resets all of this slot's cache state. Long prompts are chunked.
 bool zonos3_batch_slot_prefill(zonos3_batch_ctx & bc, int slot, const float * prompt_ids,
-                               int n0, const zonos3_conditioning & cond, float * out_logits);
+                               int n0, const zonos3_conditioning & cond, float * out_logits,
+                               const std::function<bool()> & cancelled = {});
 // Continue a slot with an arbitrary chunk at its logical position. Used for
 // numerical continuation checks as well as the initial prefill implementation.
 // `cond` rows are absolute prompt rows; `position` is the chunk's first absolute row.

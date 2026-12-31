@@ -65,14 +65,16 @@ static void zac_lane_submit(ZacLane & lane, ZacTask && t) {
 static std::vector<int32_t> decode_rows(const ServerState & s, const ReqJob & job, int H) {
     const int ncb = (int) s.model.hp.n_codebooks;
     const int K = job.ctx_frames;
-    if (K == 0) return std::vector<int32_t>(job.codes.begin(), job.codes.begin() + (size_t) H * ncb);
+    const int L = (int)job.gr.left_audio.size()/ncb;
+    H -= L;
+    if (K == 0) return std::vector<int32_t>(job.codes.begin()+(size_t)L*ncb, job.codes.begin() + (size_t)(L+H) * ncb);
     const int32_t pad = (int32_t) s.model.hp.audio_pad_id;
     const int32_t * ctx = job.gr.decode_context.data() + (job.gr.decode_context.size() / ncb - K) * ncb;
     const int R = K + std::max(H, ncb - 1);
     std::vector<int32_t> rows((size_t) R * ncb, pad);
     for (int r = 0; r < R; ++r) {
         if (r >= K + H) std::fill_n(rows.begin() + (size_t) r * ncb, ncb, -1);
-        else if (r >= K) std::copy_n(job.codes.begin() + (size_t) (r - K) * ncb, ncb, rows.begin() + (size_t) r * ncb);
+        else if (r >= K) std::copy_n(job.codes.begin() + (size_t) (L + r - K) * ncb, ncb, rows.begin() + (size_t) r * ncb);
         for (int c = 0; c < ncb; ++c) {
             const int frame = r - c;
             if (frame >= 0 && frame < K) rows[(size_t) r * ncb + c] = ctx[(size_t) frame * ncb + c];
@@ -123,7 +125,7 @@ static void zac_lane_loop(ServerState & s, ZacLane & lane) {
                 }
             } else {
                 // Continue the job's stream to the end and flush it (web runJob): no second decode.
-                const int eos = job.eos_frame >= 0 ? job.eos_frame + job.ctx_frames : -1;
+                const int eos = job.eos_frame >= 0 ? job.eos_frame - (int)job.gr.left_audio.size()/ncb + job.ctx_frames : -1;
                 const int E = std::min(eos >= 0 ? eos : t.H, t.H - ncb + 1);
                 if (t.H > 0 && E <= 0) {
                     fprintf(stderr, "zac: no frames to decode (eos=%d, H=%d)\n", eos, t.H);
@@ -178,7 +180,7 @@ static void prefix_submit_ready(ServerState & s, const std::shared_ptr<ReqJob> &
     t.kind = ZacTask::WINDOW;
     t.codes = decode_rows(s, *job, H);
     t.H = (int) t.codes.size() / ncb;
-    t.f_hi = end + job->ctx_frames;
+    t.f_hi = end - (int)job->gr.left_audio.size()/ncb + job->ctx_frames;
     zac_lane_submit(job->gr.decoder->lanes[job->lane], std::move(t));
     job->emitted = end;
 }
@@ -411,6 +413,7 @@ static void worker_loop(ServerState & s) {
             job->slot = zonos3_slot{};
             job->slot.index = primary; job->slot.active = true; job->slot.n_past = job->n0;
             job->slot.prefill = job->prompt.prefill_frames;
+            if (!job->gr.left_audio.empty()) job->slot.known_audio_prefix = &job->gr.left_audio;
             job->slot.steer = job->gr.steering.hidden;
             job->slot.accent = job->gr.accent;
             job->slot.accent_strength = job->gr.accent_strength;
@@ -419,6 +422,11 @@ static void worker_loop(ServerState & s) {
             Decoder & dec = *job->gr.decoder;
             job->lane = (int) (dec.next_lane++ % dec.lanes.size());
             new_sampler(s, *job, job->gr.sp.seed);
+            if (!job->gr.left_audio.empty()) {
+                for (int r=job->gr.left_silence_frames;r<job->prompt.prefill_frames;++r)
+                    job->smp->accept(std::vector<int>(job->codes.begin()+(size_t)r*ncb,job->codes.begin()+(size_t)(r+1)*ncb));
+                job->smp->generated=0;
+            }
             job->attempt_max = job->gr.max_frames;
             job->history_rows = 0;
             job->readout_ready = false;
@@ -427,6 +435,8 @@ static void worker_loop(ServerState & s) {
                 if (job->laci) set_windows(job->slot, job->laci->probe_mask());
             }
             job->logits.assign((size_t) av * ncb, 0.0f);
+            const auto prefill_start = std::chrono::steady_clock::now();
+            { std::lock_guard<std::mutex> lk(job->m);job->sliding_phase=1;job->cv.notify_all(); }
             if (cfg) {
                 job->twin_slot = zonos3_slot{};
                 job->twin_slot.index = twin; job->twin_slot.active = true;
@@ -447,11 +457,15 @@ static void worker_loop(ServerState & s) {
                 }
                 job->twin_index = twin;
                 slot_job[twin] = job;   // reserves the slot; the loops below skip it (slot.index != i)
-            } else if (!zonos3_batch_slot_prefill(bc, primary, job->idf.data(), job->n0, job->prompt.cond, job->logits.data())) {
+            } else if (!zonos3_batch_slot_prefill(bc, primary, job->idf.data(), job->n0, job->prompt.cond, job->logits.data(), [&] {
+                std::lock_guard<std::mutex> lk(job->m); return job->client_dropped;
+            })) {
                 job_finish(*job, /*failed=*/true);
                 continue;
             }
             job->t_decode0 = std::chrono::steady_clock::now();
+            job->prefill_ms = std::chrono::duration<double,std::milli>(job->t_decode0-prefill_start).count();
+            { std::lock_guard<std::mutex> lk(job->m);job->sliding_phase=2;job->cv.notify_all(); }
             slot_job[primary] = job;
         }
 

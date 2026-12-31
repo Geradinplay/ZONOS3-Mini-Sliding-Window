@@ -1138,13 +1138,15 @@ bool zonos3_batch_slot_extend(zonos3_batch_ctx & bc, int slot, const float * ids
 }
 
 bool zonos3_batch_slot_prefill(zonos3_batch_ctx & bc, int slot, const float * ids, int n,
-                               const zonos3_conditioning & cond, float * out_logits) {
+                               const zonos3_conditioning & cond, float * out_logits,
+                               const std::function<bool()> & cancelled) {
     if (!bc.model || slot < 0 || slot >= bc.n_slots || n <= 0 || n > bc.slot_cap ||
         n > (int) bc.model->hp.n_ctx_train || !valid_ids(*bc.model, ids, n) ||
         !zonos3_check_conditioning(*bc.model, ids, n, cond)) return false;
     reset_slot(bc, slot);
     constexpr int chunk = 256;
     for (int position = 0; position < n; position += chunk) {
+        if (cancelled && cancelled()) return false;
         const int count = std::min(chunk, n - position);
         if (!zonos3_batch_slot_extend(bc, slot, ids + (size_t) position * bc.W, count, position, cond, out_logits)) return false;
     }
@@ -1455,7 +1457,15 @@ bool zonos3_slot_sample(const zonos3_model & m, zonos3_slot & s, zonos3_sampler 
                         int max_frames, const zonos3_frame_cb & on_frame) {
     const int ncb = (int) m.hp.n_codebooks, av = (int) m.hp.audio_vocab, W = ncb + 1;
     std::vector<int> frame(ncb);
-    for (int cb = 0; cb < ncb; ++cb) frame[cb] = smp.sample(&logits[(size_t) cb * av], cb);
+    for (int cb = 0; cb < ncb; ++cb) {
+        const int known = s.known_audio_prefix ? (int)s.known_audio_prefix->size()/ncb : 0;
+        const int f = s.prefill + s.step - cb;
+        // The first ncb-1 continuation rows still contain known residual cells of P1.
+        // Teacher forcing these is prompt construction, not sampling/EOA compensation.
+        if (s.known_audio_prefix && f >= 0 && f < known)
+            frame[cb] = (*s.known_audio_prefix)[(size_t)f*ncb+cb];
+        else frame[cb] = smp.sample(&logits[(size_t) cb * av], cb);
+    }
     // cold start: codebooks whose delayed stream has not started are forced to audio pad. r is the
     // row index in the audio stream, which already holds `prefill` silence rows.
     const int r = s.prefill + s.step;

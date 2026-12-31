@@ -658,7 +658,7 @@ std::shared_ptr<ReqJob> make_job(ServerState & s, GeneratePlan && plan) {
     job->n0 = job->prompt.n_rows;
     job->ctx_frames = (int) (gr.decode_context.size() / s.model.hp.n_codebooks);
     const zac_model & zac = gr.decoder->zac;
-    job->skip_samples = (int64_t) (job->prompt.prefill_frames + job->ctx_frames) * zac_samples_per_frame(zac);
+    job->skip_samples = (int64_t) (job->prompt.prefill_frames - (int)gr.left_audio.size()/s.model.hp.n_codebooks + job->ctx_frames) * zac_samples_per_frame(zac);
     job->gain = zac_output_gain(zac, gr.headroom_db);
     job->gr = std::move(plan.gr);
     try {

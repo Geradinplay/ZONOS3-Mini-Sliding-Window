@@ -36,6 +36,9 @@ env/
 
 # logs
 /logs
+*.log
+*.zip
+/release-package/
 
 # locally converted model checkpoints
 /checkpoints/

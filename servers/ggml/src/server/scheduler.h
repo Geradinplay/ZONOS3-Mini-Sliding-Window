@@ -41,6 +41,8 @@ struct GenReq {
     std::vector<int32_t> condition_buckets; // [n_cond]; hp.cond_bucket_counts[i] = unknown
     int silence_prefill = zonos3_generation().silence_prefill_default_frames;
     std::vector<int32_t> decode_context;    // decode_context: the reference's last frames, ordinary [K, n_codebooks]
+    std::vector<int32_t> left_audio;        // sliding: exactly P1, paired with P1+P2 text, not a speaker reference
+    int left_silence_frames = 0;           // optional original silence-prefill before the known P1 region
     float cfg_scale = 1.0f;                 // speaker / controls CFG (1 = off; runs a twin slot)
     bool twin_steered = true;               // the twin decodes with the hidden steering delta (false: controls CFG,
                                             // whose twin is the same prompt without the steering)
@@ -143,6 +145,7 @@ struct ReqJob {
 
     std::chrono::steady_clock::time_point t_decode0;
     double decode_step_ms = 0.0;
+    double prefill_ms = 0.0;
     // Alignment probe (LACI / span follow; attach_probe, then worker-owned). The session owns the stream: only drained
     // rows reach `codes`; a rollback re-prefills the slot in place.
     zonos3_align_probe probe;            // heads and text span of the conditional prompt
@@ -161,6 +164,7 @@ struct ReqJob {
     bool finished = false;
     bool failed = false;
     bool client_dropped = false;
+    int sliding_phase = 0; // channel mutex: 0 queued, 1 prefill, 2 sampling; observation only
 };
 
 // Prefix streaming: a chunk once `need` new frames are decodable beyond ZONOS3_PREFIX_STREAM_HOLD_BACK_FRAMES held-back

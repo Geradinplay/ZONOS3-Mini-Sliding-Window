@@ -1,34 +1,8 @@
-name: ggml
+name: Upstream ggml checks (manual)
 
 # The ggml server (servers/ggml). Release tags: ggml-v*.
 on:
-  push:
-    branches: [main]
-    tags: ['ggml-v*']
-    paths:
-      - "servers/ggml/**"
-      - "servers/api/openapi.json"
-      - "studio/dist/**"
-      - "assets/default_voices/**"
-      - "assets/laci_heads/**"
-      - "model/src/zonos3/**"
-      - "third_party/zyphra-textnorm"
-      - "third_party/fusealign-multilingual"
-      - ".github/workflows/ggml.yml"
-      - ".gitmodules"
-  pull_request:
-    branches: [main]
-    paths:
-      - "servers/ggml/**"
-      - "servers/api/openapi.json"
-      - "studio/dist/**"
-      - "assets/default_voices/**"
-      - "assets/laci_heads/**"
-      - "model/src/zonos3/**"
-      - "third_party/zyphra-textnorm"
-      - "third_party/fusealign-multilingual"
-      - ".github/workflows/ggml.yml"
-      - ".gitmodules"
+  workflow_dispatch:
 
 # Allow the release job to create a GitHub Release on version tags.
 permissions:

@@ -1,0 +1,229 @@
+name: Windows Sliding Window release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sliding-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Windows x64 ${{ matrix.backend }}
+    runs-on: windows-2022
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [cpu, vulkan, cuda]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reference client protocol tests
+        run: python -m unittest discover -s tests/sliding -v
+      - name: Fetch pinned native dependencies
+        run: git submodule update --init servers/ggml/ggml third_party/zyphra-textnorm
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: sliding-cargo-${{ runner.os }}-${{ hashFiles('third_party/zyphra-textnorm/Cargo.lock') }}
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: sliding-windows-${{ matrix.backend }}
+      - name: Install Vulkan SDK
+        if: matrix.backend != 'cpu'
+        run: |
+          $ver = '1.4.370.0'
+          curl.exe -L --fail --retry 3 -o VulkanSDK.exe "https://sdk.lunarg.com/sdk/download/$ver/windows/vulkansdk-windows-X64-$ver.exe"
+          if ($LASTEXITCODE -ne 0 -or (Get-Item VulkanSDK.exe).Length -lt 50MB) { throw 'Vulkan SDK download failed' }
+          $installer = Start-Process .\VulkanSDK.exe -ArgumentList '--accept-licenses --default-answer --confirm-command install' -PassThru
+          if (-not $installer.WaitForExit(1800000)) { $installer.Kill($true); throw 'Vulkan SDK install timed out' }
+          if ($installer.ExitCode -ne 0) { throw 'Vulkan SDK install failed' }
+          $sdk = "C:\VulkanSDK\$ver"
+          if (-not (Test-Path "$sdk\Bin\glslc.exe")) { throw 'Vulkan shader compiler missing' }
+          "VULKAN_SDK=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$sdk\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Install CUDA 12.8 build components
+        if: matrix.backend == 'cuda'
+        run: |
+          $url = 'https://developer.download.nvidia.com/compute/cuda/12.8.1/local_installers/cuda_12.8.1_572.61_windows.exe'
+          curl.exe -L --fail --retry 3 --retry-all-errors --max-time 1800 -o cuda-installer.exe $url
+          if ($LASTEXITCODE -ne 0 -or (Get-Item cuda-installer.exe).Length -lt 1GB) { throw 'CUDA download failed' }
+          $installer = Start-Process .\cuda-installer.exe -ArgumentList '-s nvcc_12.8 cuobjdump_12.8 cudart_12.8 cublas_12.8 cublas_dev_12.8' -PassThru
+          if (-not $installer.WaitForExit(1800000)) { $installer.Kill($true); throw 'CUDA installation timed out' }
+          if ($installer.ExitCode -ne 0) { throw "CUDA installer exited with $($installer.ExitCode)" }
+          $cuda = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8'
+          if (-not (Test-Path "$cuda\bin\nvcc.exe")) { throw 'nvcc was not installed' }
+          "CUDA_PATH=$cuda" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$cuda\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Configure source build (no local/prebuilt ggml reuse)
+        run: |
+          $cudaFlag = if ('${{ matrix.backend }}' -eq 'cuda') { 'ON' } else { 'OFF' }
+          $vulkanFlag = if ('${{ matrix.backend }}' -ne 'cpu') { 'ON' } else { 'OFF' }
+          cmake -S servers/ggml -B build/sliding -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF `
+            -DGGML_NATIVE=OFF -DGGML_AVX2=ON "-DGGML_VULKAN=$vulkanFlag" "-DGGML_CUDA=$cudaFlag" `
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache `
+            '-DCMAKE_CUDA_ARCHITECTURES=75;86;89;120' '-DCMAKE_CUDA_FLAGS=-allow-unsupported-compiler'
+          if ($LASTEXITCODE) { throw 'CMake configure failed' }
+      - name: Build runtime and speaker encoder
+        run: |
+          $targets = @('zonos3-server','spk-encoder-cli')
+          if ('${{ matrix.backend }}' -ne 'cuda') { $targets += 'zonos3-cli' }
+          cmake --build build/sliding --config Release --target $targets --parallel 2
+          if ($LASTEXITCODE) { throw 'Native build failed' }
+      - name: Package only this experimental runtime
+        run: |
+          $dist = Join-Path $PWD 'release-package'
+          New-Item -ItemType Directory -Path $dist -Force | Out-Null
+          foreach ($name in @('zonos3-server.exe','spk-encoder-cli.exe')) {
+            $files = @(Get-ChildItem build/sliding -Recurse -File -Filter $name | Where-Object { $_.FullName -notmatch '[\\/]CMakeFiles[\\/]' })
+            if ($files.Count -ne 1) { throw "Expected exactly one production binary: $name" }
+            Copy-Item -LiteralPath $files[0].FullName -Destination $dist
+          }
+          if ('${{ matrix.backend }}' -eq 'cuda') {
+            Get-ChildItem "$env:CUDA_PATH\bin" -File |
+              Where-Object { $_.Name -match '^(cudart|cublas|cublasLt|nvJitLink).*\.dll$' } |
+              Copy-Item -Destination $dist
+            $architectures = & "$env:CUDA_PATH\bin\cuobjdump.exe" --list-elf "$dist\zonos3-server.exe" 2>&1
+            $text = $architectures -join "`n"
+            $text | Set-Content "$dist\CUDA-ARCHITECTURES.txt" -Encoding utf8
+            if ($text -notmatch 'sm_75' -or $text -notmatch 'sm_120a?') { throw 'Required CUDA architectures are missing' }
+          }
+          foreach ($name in @('Microsoft.VC143.CRT','Microsoft.VC143.OpenMP')) {
+            $folder = Get-ChildItem $env:VCToolsRedistDir -Recurse -Directory -Filter $name |
+              Where-Object { $_.FullName -match '[\\/]x64[\\/]' } | Select-Object -First 1
+            if ($folder) { Copy-Item (Join-Path $folder.FullName '*.dll') $dist }
+          }
+          Copy-Item LICENSE,NOTICE $dist
+          New-Item -ItemType Directory (Join-Path $dist 'third_party') -Force | Out-Null
+          Copy-Item third_party/licenses (Join-Path $dist 'third_party/licenses') -Recurse
+          Copy-Item servers/ggml/ggml/LICENSE (Join-Path $dist 'third_party/licenses/ggml-MIT.txt')
+          Copy-Item third_party/zyphra-textnorm/LICENSE (Join-Path $dist 'third_party/licenses/zyphra-textnorm.txt')
+          Copy-Item third_party/zyphra-textnorm/licenses (Join-Path $dist 'third_party/licenses/textnorm-dependencies') -Recurse
+          Copy-Item servers/ggml/vendor/lmdb/LICENSE (Join-Path $dist 'third_party/licenses/lmdb.txt')
+          Copy-Item servers/ggml/vendor/json-schema-validator/LICENSE (Join-Path $dist 'third_party/licenses/json-schema-validator.txt')
+          # These single-header dependencies carry their licenses in the headers.
+          foreach ($header in @('httplib.h','json.hpp','pocketfft_hdronly.hpp')) {
+            Copy-Item (Join-Path 'servers/ggml/vendor' $header) (Join-Path $dist "third_party/licenses/$header")
+          }
+          Copy-Item scripts/start-sliding.ps1,scripts/start-sliding.bat $dist
+          Copy-Item tools/sliding_client.py $dist
+          Copy-Item README.md (Join-Path $dist 'README.md')
+          Copy-Item README-UPSTREAM.md $dist
+          if ('${{ matrix.backend }}' -ne 'cpu') {
+            $loader = Join-Path $env:SystemRoot 'System32/vulkan-1.dll'
+            if (-not (Test-Path $loader)) { throw 'Vulkan x64 loader missing' }
+            Copy-Item $loader $dist
+            Copy-Item "$env:VULKAN_SDK\Licenses" (Join-Path $dist 'third_party/licenses/vulkan-sdk') -Recurse
+          }
+          New-Item -ItemType Directory (Join-Path $dist 'docs') -Force | Out-Null
+          Copy-Item docs/SLIDING-WINDOW.md,docs/SLIDING-VALIDATION.md (Join-Path $dist 'docs')
+          $info = [ordered]@{
+            project = '${{ github.repository }}'
+            revision = '${{ github.sha }}'
+            backend = '${{ matrix.backend }}'
+            cuda_enabled = ('${{ matrix.backend }}' -eq 'cuda')
+            vulkan_enabled = ('${{ matrix.backend }}' -ne 'cpu')
+            experimental = $true
+            quality_validated = $false
+            ggml_revision = (git rev-parse HEAD:servers/ggml/ggml)
+            textnorm_revision = (git rev-parse HEAD:third_party/zyphra-textnorm)
+            github_run = '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
+          }
+          $info | ConvertTo-Json | Set-Content (Join-Path $dist 'build-info.json') -Encoding utf8
+      - name: Verify packaged dependencies
+        run: |
+          $dist = Join-Path $PWD 'release-package'
+          $missing = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          $report = Join-Path $dist 'DEPENDENCIES.txt'
+          foreach ($file in Get-ChildItem $dist -File | Where-Object { $_.Extension -in '.exe','.dll' }) {
+            "===== $($file.Name) =====" | Add-Content $report
+            $deps = & dumpbin.exe /DEPENDENTS $file.FullName 2>&1
+            $deps | Add-Content $report
+            foreach ($line in $deps) {
+              if ($line -match '^\s+([A-Za-z0-9_.+-]+\.dll)\s*$') {
+                $name = $Matches[1]
+                $system = (Test-Path "$env:SystemRoot\System32\$name") -or ($name -match '^(api|ext)-ms-win-')
+                $driver = '${{ matrix.backend }}' -eq 'cuda' -and $name -ieq 'nvcuda.dll'
+                if (-not (Test-Path (Join-Path $dist $name)) -and -not $system -and -not $driver) { [void]$missing.Add($name) }
+              }
+            }
+          }
+          if ($missing.Count) { throw "Missing packaged DLLs: $([string]::Join(', ', $missing))" }
+          if ('${{ matrix.backend }}' -ne 'cuda' -and (Get-Content $report -Raw) -match '(?i)nvcuda|cudart|cublas') {
+            throw 'CPU/Vulkan archive unexpectedly depends on CUDA'
+          }
+      - name: CPU fixture and HTTP Sliding API smoke (also Vulkan archive, no GPU required)
+        if: matrix.backend != 'cuda'
+        run: |
+          $env:ZONOS3_BACKEND = 'cpu'
+          $env:GGML_DISABLE_VULKAN = '1'
+          $env:CUDA_VISIBLE_DEVICES = '-1'
+          $cli = Get-ChildItem build/sliding -Recurse -File -Filter 'zonos3-cli.exe' | Select-Object -First 1
+          & $cli.FullName servers/ggml/tests/fixtures/dummy-zonos3.gguf --cpu --tts 'CI smoke test' build/smoke.npy --max 8 --greedy
+          if ($LASTEXITCODE) { throw 'CPU forward smoke failed' }
+          python tests/sliding/native_smoke.py --server release-package/zonos3-server.exe `
+            --backbone servers/ggml/tests/fixtures/dummy-zonos3.gguf --zac servers/ggml/tests/fixtures/dummy-zac.gguf
+          if ($LASTEXITCODE) { throw 'Native Sliding API smoke failed' }
+      - name: Archive and checksum
+        run: |
+          $name = 'zonos3-mini-sliding-window-windows-x64-${{ matrix.backend }}.zip'
+          Compress-Archive -Path 'release-package/*' -DestinationPath $name
+          if ((Get-Item $name).Length -ge 2147483648) { throw 'Archive exceeds GitHub asset size limit' }
+          $hash = (Get-FileHash -LiteralPath $name -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content "$name.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sliding-windows-${{ matrix.backend }}
+          path: |
+            zonos3-mini-sliding-window-windows-x64-${{ matrix.backend }}.zip
+            zonos3-mini-sliding-window-windows-x64-${{ matrix.backend }}.zip.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish downloadable experimental release
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sliding-windows-*
+          merge-multiple: true
+          path: release-assets
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: sliding-v0.1.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: ZONOS3-Mini-Sliding-Window 0.1.${{ github.run_number }} (experimental)
+          prerelease: true
+          make_latest: false
+          files: release-assets/*
+          fail_on_unmatched_files: true
+          body: |
+            Experimental paired two-sentence Sliding Window runtime, built from this main revision.
+
+            Download the Vulkan ZIP for Vulkan GPUs and CPU without CUDA, the CPU ZIP for CPU only, or the CUDA ZIP for CPU+CUDA+Vulkan on NVIDIA systems. Each archive contains one experimental server EXE, its DLLs, speaker encoder, launcher, reference client and build provenance. Sliding Window A/B uses the same protocol on every backend. No models or personal voices are included.
+
+            IMPORTANT: long-run voice quality is not accepted. A can fade/reach the frame limit (reproduced at sentence 55); B can increase loudness. EOA/CI completion is not transcript verification. Read README and docs/SLIDING-VALIDATION.md before use. Metal is not validated. GPU inference/listening cannot be verified on these hosted runners; CI only runs CPU fixture inference.
+
+            Old unified-v releases are legacy and do not provide the Sliding Window endpoint. SHA256 checksum files are attached alongside the archives.

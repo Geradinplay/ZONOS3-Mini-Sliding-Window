@@ -195,7 +195,8 @@ endif()
 add_library(zonos3-server-core STATIC
     src/server/http.cpp src/server/schema.cpp src/server/util.cpp src/server/workers.cpp src/server/textnorm.cpp
     src/server/scheduler.cpp src/server/speakers.cpp src/server/generate.cpp src/server/capabilities.cpp
-    src/server/projects.cpp src/server/phonemize.cpp src/server/pyhost.cpp src/server/edit.cpp src/server/plugins.cpp)
+    src/server/projects.cpp src/server/phonemize.cpp src/server/pyhost.cpp src/server/edit.cpp src/server/plugins.cpp
+    src/server/sliding.cpp)
 target_include_directories(zonos3-server-core PUBLIC src vendor ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(zonos3-server-core PUBLIC zonos3 zonos3-audio zonos3-json-schema Threads::Threads)
 if (WIN32)

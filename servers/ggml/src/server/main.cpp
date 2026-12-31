@@ -18,6 +18,7 @@
 #include "server/capabilities.h"
 #include "server/edit.h"
 #include "server/generate.h"
+#include "server/sliding.h"
 #include "server/http.h"
 #include "server/phonemize.h"
 #include "server/plugins.h"
@@ -384,6 +385,7 @@ int server_run(int argc, char ** argv, zonos3_server_ctl * ctl) {
     install_middleware(svr);
     register_capability_routes(svr, s);
     register_generate_routes(svr, s);
+    register_sliding_routes(svr, s);
     register_speaker_routes(svr, s);
     register_phonemize_routes(svr, s);
     register_edit_routes(svr, s);
