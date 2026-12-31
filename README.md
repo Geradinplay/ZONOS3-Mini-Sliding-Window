@@ -2,7 +2,21 @@
 
 **Экспериментальная версия ZONOS3-Mini со скользящим текстово-аудиоокном для более связной интонации между предложениями.**
 
-[Windows downloads](https://github.com/Geradinplay/ZONOS3-Mini-Sliding-Window/releases) · [Windows build](https://github.com/Geradinplay/ZONOS3-Mini-Sliding-Window/actions/workflows/windows-sliding.yml) · [API](docs/SLIDING-WINDOW.md) · [Known limitations](docs/SLIDING-VALIDATION.md) · [Upstream documentation](README-UPSTREAM.md)
+[Наша Windows-сборка · sliding-v0.1.1](https://github.com/Geradinplay/ZONOS3-Mini-Sliding-Window/releases/tag/sliding-v0.1.1) · [Windows build](https://github.com/Geradinplay/ZONOS3-Mini-Sliding-Window/actions/workflows/windows-sliding.yml) · [API](docs/SLIDING-WINDOW.md) · [Known limitations](docs/SLIDING-VALIDATION.md) · [Upstream documentation](README-UPSTREAM.md)
+
+## Скачать готовую Sliding Window сборку
+
+**Рекомендуемый вариант: [скачать CPU + Vulkan ZIP](https://github.com/Geradinplay/ZONOS3-Mini-Sliding-Window/releases/download/sliding-v0.1.1/zonos3-mini-sliding-window-windows-x64-vulkan.zip)** — оба backend со Sliding Window A/B, без зависимости от CUDA/NVIDIA.
+
+| Архив нашей сборки `sliding-v0.1.1` | Поддерживаемые backend |
+|---|---|
+| **[CPU + Vulkan](https://github.com/Geradinplay/ZONOS3-Mini-Sliding-Window/releases/download/sliding-v0.1.1/zonos3-mini-sliding-window-windows-x64-vulkan.zip)** | CPU и Vulkan, включая Sliding Window A/B |
+| [Только CPU](https://github.com/Geradinplay/ZONOS3-Mini-Sliding-Window/releases/download/sliding-v0.1.1/zonos3-mini-sliding-window-windows-x64-cpu.zip) | CPU, включая Sliding Window A/B |
+| [CPU + CUDA + Vulkan](https://github.com/Geradinplay/ZONOS3-Mini-Sliding-Window/releases/download/sliding-v0.1.1/zonos3-mini-sliding-window-windows-x64-cuda.zip) | Все три backend; требуется NVIDIA driver даже при выборе CPU/Vulkan |
+
+Это **новая сборка из коммита `c9f5e03`**, успешно собранная [GitHub Actions](https://github.com/Geradinplay/ZONOS3-Mini-Sliding-Window/actions/runs/53035914990). [Страница именно этого release и SHA256-файлы](https://github.com/Geradinplay/ZONOS3-Mini-Sliding-Window/releases/tag/sliding-v0.1.1).
+
+> **Не скачивайте старые `unified-v*`: в них нет Sliding Window.** Ссылка GitHub «Latest» / `/releases/latest` может указывать на старый stable release, поскольку наша версия опубликована как экспериментальный prerelease. Используйте прямые ссылки выше.
 
 Основано на [Zyphra/ZONOS3-Mini](https://github.com/Zyphra/ZONOS3-Mini), с базой Windows-порта `7148c97` от 3 декабря 2026. Модель, её веса и Python import names не переименованы. MIT License и upstream attribution сохранены.
 
@@ -26,10 +40,7 @@ P1 + P2      → контекст: текст и фактические ауди
 
 ## Скачать и запустить на Windows
 
-1. Откройте **[Releases](https://github.com/Geradinplay/ZONOS3-Mini-Sliding-Window/releases)** и скачайте ZIP из нового `sliding-*` prerelease:
-   - `zonos3-mini-sliding-window-windows-x64-vulkan.zip` — **CPU + Vulkan**, без зависимости от CUDA/NVIDIA;
-   - `zonos3-mini-sliding-window-windows-x64-cpu.zip` — только CPU;
-   - `zonos3-mini-sliding-window-windows-x64-cuda.zip` — CPU + CUDA + Vulkan, требует NVIDIA driver из-за CUDA imports.
+1. Скачайте нужный ZIP по прямой ссылке из раздела выше или со страницы **[нашего release `sliding-v0.1.1`](https://github.com/Geradinplay/ZONOS3-Mini-Sliding-Window/releases/tag/sliding-v0.1.1)**. Для CPU и Vulkan выбирайте **CPU + Vulkan**; компилировать сервер самостоятельно не нужно.
 2. Распакуйте **весь** ZIP в отдельную папку. Рядом с сервером должны остаться его DLL и утилиты.
 3. Поместите совместимые GGUF-модели в `models`: `backbone-ptq.gguf`, `zac-keep2.gguf`, `spk-encoder.gguf` (последняя нужна для создания голосового embedding). Модели доступны отдельно в [официальном model repository](https://huggingface.co/Zyphra/ZONOS3-Mini).
 4. Запустите:
